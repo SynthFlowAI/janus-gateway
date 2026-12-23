@@ -108,7 +108,7 @@ janus_rtp_ws_peer *janus_rtp_ws_peer_create(void *user_data,
 char *janus_rtp_ws_peer_build_url(janus_rtp_ws_peer *peer);
 /*! \brief Queue an RTP packet for delivery to the peer over WebSocket */
 int janus_rtp_ws_peer_send_rtp(janus_rtp_ws_peer *peer, const char *rtp, int len);
-/*! \brief Destroy a peer binding and detach it from the media listener */
+/*! \brief Destroy a peer binding, closing the WebSocket connection of its client, if any */
 void janus_rtp_ws_peer_destroy(janus_rtp_ws_peer *peer);
 
 #endif

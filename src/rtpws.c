@@ -30,6 +30,12 @@
 #define RTP_WS_MAX_TEXT 1024
 /* Anything older than this is stale by the time the socket drains */
 #define RTP_WS_MAX_OUT_QUEUE 200
+/* Packets a single client can have waiting to be delivered to the plugin */
+#define RTP_WS_MAX_IN_QUEUE 200
+/* Seconds a client that connected without a sid has to bind to one */
+#define RTP_WS_BIND_TIMEOUT 30
+/* Seconds to wait for a graceful close before dropping the connection */
+#define RTP_WS_CLOSE_TIMEOUT 2
 
 static gboolean rtp_ws_enabled = FALSE;
 
@@ -148,6 +154,8 @@ typedef struct janus_rtp_ws_peer_extra {
 	size_t write_pending;
 	size_t write_offset;
 	guint64 dropped;
+	/*! \brief Incoming packets still waiting to be delivered to the plugin */
+	volatile gint in_queued;
 } janus_rtp_ws_peer_extra;
 
 static GAsyncQueue *rtp_ws_in_queue = NULL;
@@ -194,6 +202,9 @@ static void janus_rtp_ws_out_pkt_free(gpointer data) {
 static void janus_rtp_ws_in_pkt_free(gpointer data) {
 	janus_rtp_ws_in_pkt *pkt = data;
 	if(pkt) {
+		janus_rtp_ws_peer_extra *extra = janus_rtp_ws_extra_get(pkt->peer);
+		if(extra)
+			g_atomic_int_add(&extra->in_queued, -1);
 		janus_rtp_ws_peer_unref(pkt->peer);
 		g_free(pkt);
 	}
@@ -454,6 +465,13 @@ static int janus_rtp_ws_queue_incoming(janus_rtp_ws_connection *conn) {
 	}
 	if(g_atomic_int_get(&conn->peer->destroyed))
 		return 0;
+	/* The delivery thread is shared, so don't let a client flood it */
+	janus_rtp_ws_peer_extra *extra = janus_rtp_ws_extra_get(conn->peer);
+	if(!extra || g_atomic_int_get(&extra->in_queued) >= RTP_WS_MAX_IN_QUEUE) {
+		JANUS_LOG(LOG_HUGE, "[RTP-WS] Incoming queue full, dropping packet\n");
+		return 0;
+	}
+	g_atomic_int_inc(&extra->in_queued);
 	janus_rtp_ws_in_pkt *pkt = g_malloc(sizeof(janus_rtp_ws_in_pkt));
 	pkt->peer = conn->peer;
 	janus_refcount_increase(&pkt->peer->ref);
@@ -533,6 +551,7 @@ static void janus_rtp_ws_handle_control(janus_rtp_ws_connection *conn, struct lw
 		}
 		/* lookup() took a reference; attach transfers it to conn (freed on CLOSED). */
 		janus_rtp_ws_attach_peer(conn, wsi, peer);
+		lws_set_timeout(wsi, NO_PENDING_TIMEOUT, 0);
 		JANUS_LOG(LOG_VERB, "[RTP-WS] bound connection to sid %s\n", sid);
 		json_decref(root);
 		return;
@@ -557,6 +576,11 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 
 	switch(reason) {
 		case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
+			char uri[sizeof(rtp_ws_path)+1] = {0};
+			if(lws_hdr_copy(wsi, uri, sizeof(uri), WSI_TOKEN_GET_URI) < 0 || strcmp(uri, rtp_ws_path)) {
+				JANUS_LOG(LOG_WARN, "[RTP-WS] WebSocket upgrade rejected: invalid path\n");
+				return -1;
+			}
 			char sidbuf[64] = {0};
 			const char *sid = janus_rtp_ws_urlarg(wsi, "sid", sidbuf, sizeof(sidbuf));
 			if(!sid || sid[0] == '\0') {
@@ -588,6 +612,7 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 				/* Peerless (browser-first): announce which pod the client reached
 				 * so it can create the sid here and bind it. */
 				janus_rtp_ws_send_server_hello(wsi);
+				lws_set_timeout(wsi, PENDING_TIMEOUT_USER_REASON_BASE, RTP_WS_BIND_TIMEOUT);
 			}
 			break;
 		case LWS_CALLBACK_RECEIVE: {
@@ -608,8 +633,11 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 			break;
 		}
 		case LWS_CALLBACK_SERVER_WRITEABLE:
-			if(conn && conn->closing)
+			if(conn && conn->peer && g_atomic_int_get(&conn->peer->destroyed)) {
+				/* The plugin got rid of this peer, so there's no use for the connection */
+				lws_close_reason(wsi, LWS_CLOSE_STATUS_NORMAL, NULL, 0);
 				return -1;
+			}
 			janus_rtp_ws_flush_writable(conn, wsi);
 			break;
 #if (LWS_LIBRARY_VERSION_MAJOR >= 3)
@@ -634,8 +662,12 @@ static int janus_rtp_ws_callback(struct lws *wsi, enum lws_callback_reasons reas
 					peer_wsi = extra->wsi;
 					janus_mutex_unlock(&extra->mutex);
 				}
-				if(peer_wsi != NULL)
+				if(peer_wsi != NULL) {
 					lws_callback_on_writable(peer_wsi);
+					/* A client that stopped reading may never become writable */
+					if(g_atomic_int_get(&peer->destroyed))
+						lws_set_timeout(peer_wsi, PENDING_TIMEOUT_USER_REASON_BASE, RTP_WS_CLOSE_TIMEOUT);
+				}
 				janus_rtp_ws_peer_unref(peer);
 			}
 			g_list_free(pending);
@@ -824,11 +856,12 @@ void janus_rtp_ws_deinit(void) {
 	}
 	rtp_ws_running = 0;
 	if(rtp_ws_thread) {
+		/* Recent versions of libwebsockets ignore the lws_service timeout */
+		lws_cancel_service(rtp_ws_context);
 		g_thread_join(rtp_ws_thread);
 		rtp_ws_thread = NULL;
 	}
 	if(rtp_ws_context) {
-		lws_cancel_service(rtp_ws_context);
 		lws_context_destroy(rtp_ws_context);
 		rtp_ws_context = NULL;
 	}
@@ -981,6 +1014,8 @@ void janus_rtp_ws_peer_destroy(janus_rtp_ws_peer *peer) {
 		janus_rtp_ws_extra_drain(extra);
 		janus_mutex_unlock(&extra->mutex);
 	}
+	/* Wake up the service thread, which will close the connection, if any */
+	janus_rtp_ws_request_writable(peer);
 	janus_rtp_ws_peer_unref(peer);
 }
 
