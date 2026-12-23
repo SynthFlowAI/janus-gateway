@@ -969,10 +969,13 @@ room-<unique room ID>: {
  * core RTP-over-WebSocket transport by adding \c media set to \c websocket
  * to the \c join request (the room must have \c allow_ws_participants set
  * to true, and \c rtpws::enable_rtp_ws must be enabled in the core).
- * The \c codec property in the join request (opus, pcma or pcmu) selects
+ * The \c codec property in the join request (opus, pcma, pcmu, l16 or l16-48) selects
  * the RTP payload type and sample rate advertised to the client in the
  * \c call_info JSON frame sent on the WebSocket after connect. Binary
- * WebSocket frames must contain full RTP packets matching those parameters.
+ * WebSocket frames must contain full RTP packets matching those parameters,
+ * or just the codec payloads if \c ws_framing was set to \c payload. Notice
+ * that l16 and l16-48 require a room \c sampling_rate of 16000 and 48000
+ * respectively. Closing the WebSocket makes the participant leave the room.
  * A successful join will include a \c websocket_media object:
  *
 \verbatim
@@ -7312,7 +7315,8 @@ static void *janus_audiobridge_handler(void *data) {
 					janus_mutex_unlock(&audiobridge->mutex);
 					janus_refcount_decrease(&audiobridge->ref);
 					janus_mutex_unlock(&sessions_mutex);
-					error_code = 499;
+					JANUS_LOG(LOG_ERR, "%s\n", janus_rtp_ws_compile_error());
+					error_code = JANUS_AUDIOBRIDGE_ERROR_UNKNOWN_ERROR;
 					g_snprintf(error_cause, 512, "%s", janus_rtp_ws_compile_error());
 					goto error;
 				}
@@ -7320,9 +7324,19 @@ static void *janus_audiobridge_handler(void *data) {
 					janus_mutex_unlock(&audiobridge->mutex);
 					janus_refcount_decrease(&audiobridge->ref);
 					janus_mutex_unlock(&sessions_mutex);
-					error_code = 489;
-					g_snprintf(error_cause, 512,
-						"WebSocket media not allowed (enable rtpws::enable_rtp_ws and allow_ws_participants on room)");
+					JANUS_LOG(LOG_ERR, "WebSocket media not enabled in the core\n");
+					error_code = JANUS_AUDIOBRIDGE_ERROR_UNAUTHORIZED;
+					g_snprintf(error_cause, 512, "WebSocket media not enabled in the core");
+					goto error;
+				}
+				const char *ws_framing = json_string_value(json_object_get(root, "ws_framing"));
+				if(ws_framing && strcasecmp(ws_framing, "rtp") && strcasecmp(ws_framing, "payload")) {
+					janus_mutex_unlock(&audiobridge->mutex);
+					janus_refcount_decrease(&audiobridge->ref);
+					janus_mutex_unlock(&sessions_mutex);
+					JANUS_LOG(LOG_ERR, "Invalid element (ws_framing must be rtp or payload)\n");
+					error_code = JANUS_AUDIOBRIDGE_ERROR_INVALID_ELEMENT;
+					g_snprintf(error_cause, 512, "Invalid element (ws_framing must be rtp or payload)");
 					goto error;
 				}
 			}
@@ -7548,11 +7562,14 @@ static void *janus_audiobridge_handler(void *data) {
 				if(ws_framing && json_is_string(ws_framing) &&
 						!strcasecmp(json_string_value(ws_framing), "payload"))
 					ws_payload_only = TRUE;
+				/* Get rid of the previous peer, if this participant is joining again */
+				janus_audiobridge_rtp_ws_detach(participant);
 				participant->rtp_ws_peer = janus_rtp_ws_peer_create(session,
 					janus_audiobridge_rtp_ws_incoming, janus_audiobridge_rtp_ws_gone, ws_codec_name,
 					ws_sample_rate, 1, 20, ws_payload_type, ws_payload_only);
 				if(!participant->rtp_ws_peer) {
-					error_code = 499;
+					JANUS_LOG(LOG_ERR, "Failed to allocate WebSocket media session\n");
+					error_code = JANUS_AUDIOBRIDGE_ERROR_UNKNOWN_ERROR;
 					g_snprintf(error_cause, 512, "Failed to allocate WebSocket media session");
 					janus_mutex_unlock(&audiobridge->mutex);
 					janus_refcount_decrease(&audiobridge->ref);
@@ -10029,7 +10046,8 @@ static void *janus_audiobridge_participant_thread(void *data) {
 					/* Check if we need to denoise this packet */
 					if(participant->denoise) {
 						/* For G.711, pkt->length is 320 but there are only 160 samples (8kHz, 20ms) */
-						int denoise_len = (participant->codec == JANUS_AUDIOCODEC_OPUS) ? pkt->length : 160;
+						int denoise_len = (participant->codec == JANUS_AUDIOCODEC_PCMA ||
+							participant->codec == JANUS_AUDIOCODEC_PCMU) ? 160 : pkt->length;
 						janus_audiobridge_participant_denoise(participant, (char *)pkt->data, denoise_len);
 					}
 #endif

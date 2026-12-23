@@ -309,6 +309,8 @@ media: {
 rtpws: {
 	#enable_rtp_ws = true
 	#port = 8190
+	# Connections to any other path are rejected: if a proxy in front of Janus
+	# rewrites paths, make sure this is what Janus will actually receive.
 	#path = "/rtp-ws"
 	#public_url = "wss://media.example.com"
 	#secure = true
@@ -319,7 +321,8 @@ rtpws: {
 	# later over the WebSocket with a {"type":"bind","sid":"..."} control frame
 	# (browser-first, so the client's connection picks the pod). The peerless
 	# connection first receives a {"type":"server_info","server-name":"..."}
-	# frame naming the pod. When false, only the legacy "?sid=" flow is accepted.
+	# frame naming the pod, and is closed if it doesn't bind within 30 seconds.
+	# When false, only the "?sid=" flow is accepted.
 	#allow_ws_bind = true
 }
 
