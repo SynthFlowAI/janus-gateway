@@ -1919,21 +1919,26 @@ static void janus_audiobridge_rtp_ws_media_params(janus_audiobridge_participant 
 	*payload_type = pt;
 }
 
+/* Protects the user_data (owner session) of RTP-over-WebSocket peers. This can't
+ * be sessions_mutex, as participants are detached from their peer both with and
+ * without it held. It's always the innermost lock: never take others within it. */
+static janus_mutex rtp_ws_owner_mutex = JANUS_MUTEX_INITIALIZER;
+
 static void janus_audiobridge_rtp_ws_gone(janus_rtp_ws_peer *peer) {
 	/* Media socket closed. The HTTP join client is already gone, so drop the
 	 * signaling session instead of waiting out session_timeout. user_data is
-	 * cleared under sessions_mutex before the plugin session is freed. */
+	 * cleared under rtp_ws_owner_mutex before the plugin session is freed. */
 	if(!peer || gateway == NULL)
 		return;
-	janus_mutex_lock(&sessions_mutex);
+	janus_mutex_lock(&rtp_ws_owner_mutex);
 	janus_audiobridge_session *session = (janus_audiobridge_session *)peer->user_data;
 	if(!session || g_atomic_int_get(&session->destroyed) || !session->handle) {
-		janus_mutex_unlock(&sessions_mutex);
+		janus_mutex_unlock(&rtp_ws_owner_mutex);
 		return;
 	}
 	janus_refcount_increase(&session->ref);
 	janus_plugin_session *handle = session->handle;
-	janus_mutex_unlock(&sessions_mutex);
+	janus_mutex_unlock(&rtp_ws_owner_mutex);
 	gateway->abandon_session(handle);
 	janus_refcount_decrease(&session->ref);
 }
@@ -1941,15 +1946,15 @@ static void janus_audiobridge_rtp_ws_gone(janus_rtp_ws_peer *peer) {
 static void janus_audiobridge_rtp_ws_incoming(janus_rtp_ws_peer *peer, char *buffer, int len) {
 	if(!peer)
 		return;
-	janus_mutex_lock(&sessions_mutex);
+	janus_mutex_lock(&rtp_ws_owner_mutex);
 	janus_audiobridge_session *session = (janus_audiobridge_session *)peer->user_data;
 	if(!session || g_atomic_int_get(&session->destroyed) || !session->handle) {
-		janus_mutex_unlock(&sessions_mutex);
+		janus_mutex_unlock(&rtp_ws_owner_mutex);
 		return;
 	}
 	janus_refcount_increase(&session->ref);
 	janus_plugin_session *handle = session->handle;
-	janus_mutex_unlock(&sessions_mutex);
+	janus_mutex_unlock(&rtp_ws_owner_mutex);
 	if(gateway != NULL)
 		gateway->touch_session(handle);
 	janus_plugin_rtp packet = { .video = FALSE, .buffer = buffer, .length = (uint16_t)len };
@@ -1978,9 +1983,9 @@ static void janus_audiobridge_rtp_ws_detach(janus_audiobridge_participant *parti
 	janus_mutex_unlock(&participant->pmutex);
 	if(!peer)
 		return;
-	janus_mutex_lock(&sessions_mutex);
+	janus_mutex_lock(&rtp_ws_owner_mutex);
 	peer->user_data = NULL;
-	janus_mutex_unlock(&sessions_mutex);
+	janus_mutex_unlock(&rtp_ws_owner_mutex);
 	janus_rtp_ws_peer_destroy(peer);
 }
 
