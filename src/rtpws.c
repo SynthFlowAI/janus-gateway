@@ -60,15 +60,6 @@ const char *janus_rtp_ws_compile_error(void) {
 int janus_rtp_ws_init(gboolean enabled, uint16_t port, const char *path, const char *public_url,
 		gboolean secure, const char *cert_pem, const char *cert_key, const char *cert_pwd,
 		const char *server_name, gboolean allow_ws_bind) {
-	(void)port;
-	(void)path;
-	(void)public_url;
-	(void)secure;
-	(void)cert_pem;
-	(void)cert_key;
-	(void)cert_pwd;
-	(void)server_name;
-	(void)allow_ws_bind;
 	if(enabled) {
 		JANUS_LOG(LOG_ERR, "[RTP-WS] %s\n", janus_rtp_ws_compile_error());
 		return -1;
@@ -84,27 +75,14 @@ janus_rtp_ws_peer *janus_rtp_ws_peer_create(void *user_data,
 		janus_rtp_ws_incoming_rtp_cb incoming_rtp, janus_rtp_ws_client_gone_cb client_gone,
 		const char *codec_name, int sample_rate, int channels, int ptime_ms, int payload_type,
 		gboolean payload_only) {
-	(void)user_data;
-	(void)incoming_rtp;
-	(void)client_gone;
-	(void)codec_name;
-	(void)sample_rate;
-	(void)channels;
-	(void)ptime_ms;
-	(void)payload_type;
-	(void)payload_only;
 	return NULL;
 }
 
 char *janus_rtp_ws_peer_build_url(janus_rtp_ws_peer *peer) {
-	(void)peer;
 	return NULL;
 }
 
 int janus_rtp_ws_peer_send_rtp(janus_rtp_ws_peer *peer, const char *rtp, int len) {
-	(void)peer;
-	(void)rtp;
-	(void)len;
 	return -1;
 }
 
@@ -711,7 +689,6 @@ static struct lws_protocols rtp_ws_protocols[] = {
 };
 
 static void *janus_rtp_ws_service_thread(void *data) {
-	(void)data;
 	while(rtp_ws_running)
 		lws_service(rtp_ws_context, 50);
 	return NULL;
@@ -742,7 +719,6 @@ static int janus_rtp_ws_synthesize_rtp(janus_rtp_ws_peer *peer, const unsigned c
 }
 
 static void *janus_rtp_ws_delivery_thread(void *data) {
-	(void)data;
 	while(rtp_ws_delivery_running || g_async_queue_length(rtp_ws_in_queue) > 0) {
 		janus_rtp_ws_in_pkt *pkt = g_async_queue_timeout_pop(rtp_ws_in_queue, 100 * G_TIME_SPAN_MILLISECOND);
 		if(!pkt)
@@ -887,7 +863,8 @@ static char *janus_rtp_ws_random_sid(void) {
 	if(uuid)
 		return uuid;
 	char *sid = g_malloc(RTP_WS_SID_BYTES * 2 + 1);
-	for(int i = 0; i < RTP_WS_SID_BYTES; i++)
+	int i = 0;
+	for(i=0; i<RTP_WS_SID_BYTES; i++)
 		g_snprintf(sid + (i * 2), 3, "%02x", (unsigned char)g_random_int_range(0, 256));
 	return sid;
 }

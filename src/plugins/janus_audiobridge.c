@@ -1297,12 +1297,6 @@ void janus_audiobridge_create_session(janus_plugin_session *handle, int *error);
 struct janus_plugin_result *janus_audiobridge_handle_message(janus_plugin_session *handle, char *transaction, json_t *message, json_t *jsep);
 json_t *janus_audiobridge_handle_admin_message(json_t *message);
 void janus_audiobridge_setup_media(janus_plugin_session *handle);
-static gboolean janus_audiobridge_rtp_ws_join_requested(json_t *msg) {
-	json_t *media = json_object_get(msg, "media");
-	return media && json_is_string(media) &&
-		!strcasecmp(json_string_value(media), "websocket");
-}
-
 void janus_audiobridge_incoming_rtp(janus_plugin_session *handle, janus_plugin_rtp *packet);
 void janus_audiobridge_incoming_rtcp(janus_plugin_session *handle, janus_plugin_rtcp *packet);
 void janus_audiobridge_hangup_media(janus_plugin_session *handle);
@@ -1900,6 +1894,12 @@ typedef struct janus_audiobridge_participant {
 	volatile gint destroyed;	/* Whether this participant has been destroyed */
 	janus_refcount ref;			/* Reference counter for this participant */
 } janus_audiobridge_participant;
+
+static gboolean janus_audiobridge_rtp_ws_join_requested(json_t *msg) {
+	json_t *media = json_object_get(msg, "media");
+	return media && json_is_string(media) &&
+		!strcasecmp(json_string_value(media), "websocket");
+}
 
 static void janus_audiobridge_rtp_ws_media_params(janus_audiobridge_participant *participant,
 		janus_audiobridge_room *audiobridge, const char **codec_name,
