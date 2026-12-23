@@ -388,7 +388,7 @@ static void janus_rtp_ws_send_call_info(struct lws *wsi, janus_rtp_ws_peer *peer
 	json_object_set_new(info, "sample_rate", json_integer(peer->sample_rate > 0 ? peer->sample_rate : 48000));
 	json_object_set_new(info, "channels", json_integer(peer->channels > 0 ? peer->channels : 1));
 	json_object_set_new(info, "ptime_ms", json_integer(peer->ptime_ms > 0 ? peer->ptime_ms : 20));
-	json_object_set_new(info, "payload_type", json_integer(peer->payload_type > 0 ? peer->payload_type : 100));
+	json_object_set_new(info, "payload_type", json_integer(peer->payload_type));
 	json_object_set_new(info, "framing", json_string(peer->payload_only ? "payload" : "rtp"));
 	janus_rtp_ws_send_json(wsi, info);
 }
@@ -919,7 +919,8 @@ janus_rtp_ws_peer *janus_rtp_ws_peer_create(void *user_data,
 	peer->sample_rate = sample_rate > 0 ? sample_rate : 48000;
 	peer->channels = channels > 0 ? channels : 1;
 	peer->ptime_ms = ptime_ms > 0 ? ptime_ms : 20;
-	peer->payload_type = payload_type > 0 ? payload_type : 100;
+	/* 0 is a valid payload type (PCMU) */
+	peer->payload_type = payload_type >= 0 ? payload_type : 100;
 	peer->payload_only = payload_only;
 	/* Seed the synthesized RTP stream (inbound raw payloads) with random state. */
 	peer->synth_ssrc = g_random_int();

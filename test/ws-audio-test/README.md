@@ -1,6 +1,6 @@
 # ws-audio-test
 
-CLI to validate Janus AudioBridge **plain RTP** and core **RTP-over-WebSocket** (`rtpws`).
+CLI to validate Janus AudioBridge over core **RTP-over-WebSocket** (`rtpws`), and over **plain RTP** where Janus allows it.
 
 ## Prerequisites
 
@@ -22,9 +22,9 @@ rtpws: {
 
 - Room allows WS participants (`allow_ws_participants = true`, or let the CLI create the room with that flag)
 - HMAC token if `token_auth_secret` is configured (`export TOKEN=...`)
-- Numeric room IDs by default (`string_ids=false`). Pass `--string-ids` (or `STRING_IDS=1`) when the server uses string room IDs.
+- Rooms get a random numeric ID by default, or use `--room`. Room IDs are numeric by default (`string_ids=false`). Pass `--string-ids` (or `STRING_IDS=1`) when the server uses string room IDs.
 
-Join with `"codec": "opus"` (default), `"pcma"`, `"pcmu"`, `"l16"` (L16/16000), or `"l16-48"` (L16/48000); the WebSocket `call_info` frame reports the negotiated payload type, sample rate, and `framing`.
+Join with `"codec": "opus"` (default, except for `ws-e2e`, which uses `l16`), `"pcma"`, `"pcmu"`, `"l16"` (L16/16000), or `"l16-48"` (L16/48000); the WebSocket `call_info` frame reports the negotiated payload type, sample rate, and `framing`.
 
 ## Build
 
@@ -38,16 +38,22 @@ go build -o bin/ws-audio-test .
 | Command | What it tests |
 |---------|----------------|
 | `signaling` | Room create + join; prints `websocket_media.url` or `rtp` details |
-| `plain-rtp` | UDP RTP **in** (tone → Janus) and **out** (mix → client) with counters |
+| `plain-rtp` | UDP RTP **in** (tone → Janus) and **out** (mix → client) with counters. Fails with an explanation on Janus builds that refuse plain RTP participants, such as the SynthFlowAI fork |
 | `ws-stream` | Join with `media=websocket`, then WS binary RTP **in** and **out** |
-| `ws-e2e` | Plain-RTP feeder + WS participant; verifies **outbound** mix over WS |
+| `ws-e2e` | Two WS participants: a feeder sends a tone, and a listener verifies it's in the mix it receives |
+
+After streaming, `ws-stream` (when it joined by itself) and `ws-e2e` also check the teardown:
+
+- the server closes the WebSocket when a participant leaves
+- the participant is removed from the room, also when its WebSocket is dropped (`ws-e2e` only)
+- Janus and the AudioBridge plugin still respond afterwards
 
 ### Quick run
 
 ```bash
 export JANUS_HTTP=http://127.0.0.1:8088/janus
 export TOKEN=your-hmac-token   # if token auth is enabled
-export ROOM=ws-audio-test
+export ROOM=1234
 
 # Signaling only (Opus WS leg)
 go run . signaling --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --media websocket
@@ -58,8 +64,8 @@ go run . ws-stream --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --
 # WS bidirectional (auto-join, default Opus)
 go run . ws-stream --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --tone --expect-rx 50
 
-# Full outbound mix test: plain-RTP talks, WS leg receives mix
-go run . ws-e2e --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --local-ip 127.0.0.1 --expect-rx 50
+# Full test: one WS participant talks, the other one receives the mix
+go run . ws-e2e --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --expect-rx 50
 ```
 
 `ws-stream` also accepts `--ws-url` directly if you already have a `websocket_media.url` from a prior join. Use `--codec` when auto-joining via `--janus-http` (also available as `CODEC` env var).
@@ -68,7 +74,7 @@ go run . ws-e2e --janus-http "$JANUS_HTTP" --token "$TOKEN" --room "$ROOM" --loc
 
 | `--codec` | RTP PT | Sample rate | Notes |
 |-----------|--------|-------------|-------|
-| `opus` (default) | 100 | 48 kHz (room rate) | Tone uses placeholder payload bytes (connectivity test) |
+| `opus` (default) | 100 | 48 kHz (room rate) | Tone uses placeholder payload bytes (connectivity test, `ws-e2e` can't check the audio) |
 | `pcma` | 8 | 8 kHz | G.711 A-law encoded 440 Hz tone |
 | `pcmu` | 0 | 8 kHz | G.711 μ-law encoded 440 Hz tone |
 | `l16` | 106 | 16 kHz | 16-bit big-endian linear PCM; room `sampling_rate` must be 16000 |
