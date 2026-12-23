@@ -3498,6 +3498,22 @@ static const char *janus_audiobridge_client_path_key(json_t *root, const char *r
 	return NULL;
 }
 
+/* Synthflow hardening: API clients must never choose where Janus sends audio.
+ * rtp_forward and an "rtp" object on join/configure can send a room mix to any
+ * host and port. None of our callers use either, so both are refused.
+ * lock_rtp_forward is not enough: it needs an admin_key on every create, and it
+ * does not cover plain RTP participants. Config-file forwarders, WebRTC and
+ * WebSocket participants, stop_rtp_forward and listforwarders are unaffected. */
+static const char *janus_audiobridge_client_rtp_target(json_t *root, const char *request_text) {
+	if(root == NULL || !json_is_object(root))
+		return NULL;
+	if(request_text != NULL && !strcasecmp(request_text, "rtp_forward"))
+		return "rtp_forward";
+	if(json_object_get(root, "rtp") != NULL)
+		return "rtp";
+	return NULL;
+}
+
 /* Helper method to process synchronous requests */
 static json_t *janus_audiobridge_process_synchronous_request(janus_audiobridge_session *session, json_t *message) {
 	json_t *request = json_object_get(message, "request");
@@ -3515,6 +3531,15 @@ static json_t *janus_audiobridge_process_synchronous_request(janus_audiobridge_s
 			request_text ? request_text : "??", client_path_key);
 		error_code = JANUS_AUDIOBRIDGE_ERROR_UNAUTHORIZED;
 		g_snprintf(error_cause, 512, "'%s' cannot be set via the API", client_path_key);
+		goto prepare_response;
+	}
+
+	const char *client_rtp_target = janus_audiobridge_client_rtp_target(root, request_text);
+	if(client_rtp_target != NULL) {
+		JANUS_LOG(LOG_WARN, "Refusing AudioBridge '%s' request: '%s' is disabled\n",
+			request_text ? request_text : "??", client_rtp_target);
+		error_code = JANUS_AUDIOBRIDGE_ERROR_UNAUTHORIZED;
+		g_snprintf(error_cause, 512, "'%s' is disabled", client_rtp_target);
 		goto prepare_response;
 	}
 
